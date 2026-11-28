@@ -5,10 +5,6 @@ export const CATALOG_CACHE_REVALIDATE_SECONDS = 3600
 const TTL_MS = CATALOG_CACHE_REVALIDATE_SECONDS * 1000
 
 type Entry<T> = { expiresAt: number; value: T }
-type CatalogKv = {
-  get(key: string, type: 'json'): Promise<unknown>
-  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>
-}
 
 const memory = new Map<string, Entry<unknown>>()
 const inflight = new Map<string, Promise<unknown>>()
@@ -33,24 +29,17 @@ function memoryGet<T>(key: string): T | undefined {
   if (hit && hit.expiresAt > Date.now()) return hit.value
 }
 
-let catalogKv: CatalogKv | undefined
+function edgeRequest(key: string) {
+  // Cache API keys must be https URLs.
+  return new Request(`https://example.com/books-catalog-cache/v1/${encodeURIComponent(key)}`)
+}
 
-/** Bind Workers KV so catalog queries persist across isolates. */
-export function bindCatalogCache(kv: CatalogKv | undefined) {
-  if (kv) catalogKv = kv
+/** Cloudflare Cache API (`caches.default`): free, unlike Workers KV writes. */
+function edgeCache(): Cache | undefined {
+  return (globalThis as { caches?: { default?: Cache } }).caches?.default
 }
 
 async function platformGet<T>(key: string): Promise<T | undefined> {
-  try {
-    if (catalogKv) {
-      const value = await catalogKv.get(key, 'json')
-      if (value != null) return value as T
-      return
-    }
-  } catch {
-    // KV optional / not bound.
-  }
-
   try {
     if (isVercel()) {
       const { getCache } = await import('@vercel/functions')
@@ -67,24 +56,21 @@ async function platformGet<T>(key: string): Promise<T | undefined> {
       const { getStore } = await import('@netlify/blobs')
       const stored = (await getStore('catalog-cache').get(key, { type: 'json' })) as Entry<T> | null
       if (stored && stored.expiresAt > Date.now()) return stored.value
+      return
     }
   } catch {
     // Optional dependency / not available at the edge.
   }
+
+  try {
+    const hit = await edgeCache()?.match(edgeRequest(key))
+    if (hit?.ok) return (await hit.json()) as T
+  } catch {
+    // Ignore Cache API failures.
+  }
 }
 
 async function platformSet<T>(key: string, value: T): Promise<void> {
-  try {
-    if (catalogKv) {
-      await catalogKv.put(key, JSON.stringify(value), {
-        expirationTtl: CATALOG_CACHE_REVALIDATE_SECONDS,
-      })
-      return
-    }
-  } catch {
-    // KV optional / not bound.
-  }
-
   try {
     if (isVercel()) {
       const { getCache } = await import('@vercel/functions')
@@ -102,9 +88,24 @@ async function platformSet<T>(key: string, value: T): Promise<void> {
     if (isNetlify()) {
       const { getStore } = await import('@netlify/blobs')
       await getStore('catalog-cache').setJSON(key, { expiresAt: Date.now() + TTL_MS, value })
+      return
     }
   } catch {
     // Optional dependency / not available at the edge.
+  }
+
+  try {
+    await edgeCache()?.put(
+      edgeRequest(key),
+      new Response(JSON.stringify(value), {
+        headers: {
+          'Cache-Control': `max-age=${CATALOG_CACHE_REVALIDATE_SECONDS}`,
+          'Content-Type': 'application/json',
+        },
+      }),
+    )
+  } catch {
+    // Ignore Cache API write failures.
   }
 }
 

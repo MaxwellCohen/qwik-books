@@ -39,4 +39,4 @@ Copy `.env.example` to `.env`:
 | Cloudflare Workers | https://qwik-books-optimized.to-email-max.workers.dev |
 
 - Self-hosted Geist fonts (`@fontsource-variable/geist`, `@fontsource-variable/geist-mono`) bundled and served from the app origin; Google Fonts links removed.
-- Catalog queries cached for 1 hour (in-memory with in-flight de-dup, plus Vercel runtime cache / Netlify Blobs / Cloudflare KV `CATALOG_CACHE` where available, all failing soft); hashed assets served `immutable`, HTML uses the per-host `Cache-Control` policy.
+- Catalog queries cached for 1 hour (in-memory with in-flight de-dup, plus Vercel runtime cache / Netlify Blobs / Cloudflare Cache API `caches.default` where available, all failing soft); hashed assets served `immutable`, HTML uses the per-host `Cache-Control` policy.
